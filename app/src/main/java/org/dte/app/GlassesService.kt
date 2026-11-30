@@ -1,0 +1,92 @@
+package org.dte.app
+
+import android.app.*
+import android.content.Intent
+import android.os.IBinder
+import android.graphics.ImageDecoder
+import android.util.Log
+import com.google.mlkit.vision.common.InputImage
+import com.meta.wearable.dat.core.Wearables
+import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
+import com.meta.wearable.dat.core.session.DeviceSession
+import com.meta.wearable.dat.core.session.DeviceSessionState
+import com.meta.wearable.dat.camera.Camera
+import com.meta.wearable.dat.camera.addCamera
+import com.meta.wearable.dat.camera.types.*
+import com.meta.wearable.dat.display.Display
+import com.meta.wearable.dat.display.addDisplay
+import com.meta.wearable.dat.display.types.DisplayState
+import com.meta.wearable.dat.display.views.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+
+class GlassesService : Service() {
+ private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+ private val engine = TranslationEngine()
+ private var session: DeviceSession? = null
+ private var camera: Camera? = null
+ private var display: Display? = null
+ private var busy = false
+ private var started = false
+ override fun onBind(intent: Intent?): IBinder? = null
+ private fun status(message: String) {
+  Log.i("DTE", message)
+  getSystemService(NotificationManager::class.java).notify(1, notification(message))
+ }
+ private fun notification(message: String): Notification {
+  val stop = PendingIntent.getService(this, 1, Intent(this, GlassesService::class.java).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE)
+  return Notification.Builder(this,"dte").setSmallIcon(R.drawable.ic_dte).setContentTitle("DTE glasses").setContentText(message).setOngoing(true).addAction(Notification.Action.Builder(null,"Stop",stop).build()).build()
+ }
+ override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+  if(intent?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
+  getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("dte","Glasses translation",NotificationManager.IMPORTANCE_LOW))
+  startForeground(1,notification("Connecting"))
+  if(!started) { started=true; scope.launch { try { connect() } catch(e: CancellationException) { throw e } catch(e: Exception) { status(e.message ?: "Connection failed") } } }
+  return START_NOT_STICKY
+ }
+ private suspend fun connect() {
+  engine.prepare()
+  val s = Wearables.createSession(AutoDeviceSelector()).fold(onSuccess={it},onFailure={error,_->status(error.description);null}) ?: return
+  session=s
+  scope.launch { s.errors.collect { status(it.description) } }
+  s.start()
+  withTimeout(30000) { s.state.first { it == DeviceSessionState.STARTED } }
+  val d=s.addDisplay().fold(onSuccess={it},onFailure={error,_->status(error.description);null}) ?: return
+  display=d
+  withTimeout(30000) { d.state.first { it == DisplayState.STARTED } }
+  render("Look at German text and select Translate.")
+  status("Ready")
+ }
+ private fun render(message:String) {
+  display?.sendContent {
+   flexBox(gap=12,padding=16) {
+    text(message,style=TextStyle.HEADING)
+    button(label="Translate",style=ButtonStyle.PRIMARY,onClick={ scope.launch { capture() } })
+   }
+  }
+ }
+ private suspend fun capture() {
+  if(busy) return
+  busy=true
+  try {
+   render("Reading…")
+   val s=session ?: return
+   val c=s.addCamera(StreamConfiguration(videoQuality=VideoQuality.MEDIUM,frameRate=24)).fold(onSuccess={it},onFailure={error,_->render(error.description);null}) ?: return
+   camera=c
+   var ready=true
+   c.stream.start().onFailure { error,_-> ready=false; render(error.description) }
+   if(!ready) return
+   withTimeout(15000) { c.stream.videoStream.first() }
+   c.stream.capturePhoto().fold(onSuccess={photo->
+    val bitmap=when(photo) {
+     is PhotoData.Bitmap -> photo.bitmap
+     is PhotoData.HEIC -> ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo.data.duplicate())) { decoder,_,_-> decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE }
+    }
+    val result=engine.process(InputImage.fromBitmap(bitmap,0))
+    render(result ?: "No German text detected.")
+   },onFailure={error,_->render(error.description)})
+  } catch(e: CancellationException) { throw e } catch(e:Exception) { render(e.message ?: "Translation failed") }
+  finally { if(camera!=null) { session?.removeCamera(); camera=null }; busy=false }
+ }
+ override fun onDestroy() { scope.cancel(); session?.stop(); engine.close(); super.onDestroy() }
+}
