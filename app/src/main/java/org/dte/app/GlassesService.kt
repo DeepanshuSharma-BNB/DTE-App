@@ -12,6 +12,7 @@ import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.camera.Camera
 import com.meta.wearable.dat.camera.addCamera
+import com.meta.wearable.dat.camera.removeCamera
 import com.meta.wearable.dat.camera.types.*
 import com.meta.wearable.dat.display.Display
 import com.meta.wearable.dat.display.addDisplay
@@ -57,7 +58,7 @@ class GlassesService : Service() {
   render("Look at German text and select Translate.")
   status("Ready")
  }
- private fun render(message:String) {
+ private suspend fun render(message:String) {
   display?.sendContent {
    flexBox(gap=12,padding=16) {
     text(message,style=TextStyle.HEADING)
@@ -71,20 +72,24 @@ class GlassesService : Service() {
   try {
    render("Reading…")
    val s=session ?: return
-   val c=s.addCamera(StreamConfiguration(videoQuality=VideoQuality.MEDIUM,frameRate=24)).fold(onSuccess={it},onFailure={error,_->render(error.description);null}) ?: return
+   var failure = "Camera unavailable"
+   val c=s.addCamera(StreamConfiguration(videoQuality=VideoQuality.MEDIUM,frameRate=24)).fold(onSuccess={it},onFailure={error,_->failure=error.description;null})
+   if(c==null) { render(failure); return }
    camera=c
    var ready=true
-   c.stream.start().onFailure { error,_-> ready=false; render(error.description) }
-   if(!ready) return
+   c.stream.start().onFailure { error,_-> ready=false; failure=error.description }
+   if(!ready) { render(failure); return }
    withTimeout(15000) { c.stream.videoStream.first() }
-   c.stream.capturePhoto().fold(onSuccess={photo->
+   val photo=c.stream.capturePhoto().fold(onSuccess={it},onFailure={error,_->failure=error.description;null})
+   if(photo==null) { render(failure); return }
+   run {
     val bitmap=when(photo) {
      is PhotoData.Bitmap -> photo.bitmap
      is PhotoData.HEIC -> ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo.data.duplicate())) { decoder,_,_-> decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE }
     }
     val result=engine.process(InputImage.fromBitmap(bitmap,0))
     render(result ?: "No German text detected.")
-   },onFailure={error,_->render(error.description)})
+   }
   } catch(e: CancellationException) { throw e } catch(e:Exception) { render(e.message ?: "Translation failed") }
   finally { if(camera!=null) { session?.removeCamera(); camera=null }; busy=false }
  }
