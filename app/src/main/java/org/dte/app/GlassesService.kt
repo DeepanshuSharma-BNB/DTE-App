@@ -7,7 +7,11 @@ import android.graphics.ImageDecoder
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.meta.wearable.dat.core.Wearables
-import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
+import com.meta.wearable.dat.core.selectors.SpecificDeviceSelector
+import com.meta.wearable.dat.core.types.DeviceIdentifier
+import com.meta.wearable.dat.core.types.DeviceCompatibility
+import com.meta.wearable.dat.core.types.LinkState
+import com.meta.wearable.dat.core.types.RegistrationState
 import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.camera.Camera
@@ -51,7 +55,25 @@ class GlassesService : Service() {
   status("Preparing offline model")
   engine.prepare()
   status("Creating device session")
-  val s = Wearables.createSession(AutoDeviceSelector()).fold(onSuccess={it},onFailure={error,_->status(error.description);null}) ?: return
+  status("Waiting for Meta registration")
+  if(withTimeoutOrNull(30000) { Wearables.registrationState.first { it == RegistrationState.REGISTERED } } == null) { status("Meta registration incomplete. Connect Meta glasses first."); return }
+  status("Looking for connected display glasses")
+  val id = withTimeoutOrNull(30000) {
+   var candidate: DeviceIdentifier? = null
+   while(candidate == null) {
+    for(deviceId in Wearables.devices.value) {
+     val device = Wearables.devicesMetadata[deviceId]?.value ?: continue
+     if(device.linkState == LinkState.CONNECTED && device.isDisplayCapable() && device.compatibility != DeviceCompatibility.DEVICE_UPDATE_REQUIRED) {
+      candidate=deviceId
+      status("Selected "+device.name.orEmpty())
+      break
+     }
+    }
+    if(candidate==null) delay(500)
+   }
+   candidate
+  } ?: run { status("No compatible connected display glasses found"); return }
+  val s = Wearables.createSession(SpecificDeviceSelector(id)).fold(onSuccess={it},onFailure={error,_->status(error.description);null}) ?: return
   session=s
   scope.launch { s.errors.collect { status(it.description) } }
   scope.launch { s.state.collect { status("Device session: $it") } }
