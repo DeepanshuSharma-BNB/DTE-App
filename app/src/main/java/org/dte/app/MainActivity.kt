@@ -23,10 +23,12 @@ class MainActivity : ComponentActivity() {
  }
  private fun launchGlasses() {
   startForegroundService(Intent(this,GlassesService::class.java))
-  output.text="Glasses session requested. Check notification for status."
+  output.text="Connecting to glasses…"
  }
+ companion object { private var initialized=false }
  private fun initialize() {
-  Wearables.initialize(this).onFailure { error,_->output.text=error.description }
+  if(initialized) return
+  Wearables.initialize(applicationContext).onSuccess { initialized=true }.onFailure { error,_->output.text=error.description }
  }
  private lateinit var output: TextView
  override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +61,11 @@ class MainActivity : ComponentActivity() {
   } })
   layout.addView(Button(this).apply { text="Stop glasses"; setOnClickListener { stopService(Intent(this@MainActivity,GlassesService::class.java)) } })
   layout.addView(output)
+  val connection=label("Glasses: stopped",16f)
+  layout.addView(connection)
   setContentView(layout)
+  scope.launch { GlassesService.connectionStatus.collect { connection.text="Glasses: $it" } }
+  if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),21)
  }
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
   super.onActivityResult(requestCode,resultCode,data)
