@@ -22,6 +22,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
 class GlassesService : Service() {
+ companion object { val connectionStatus = kotlinx.coroutines.flow.MutableStateFlow("Stopped") }
  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
  private val engine = TranslationEngine()
  private var session: DeviceSession? = null
@@ -31,6 +32,7 @@ class GlassesService : Service() {
  private var started = false
  override fun onBind(intent: Intent?): IBinder? = null
  private fun status(message: String) {
+  connectionStatus.value = message
   Log.i("DTE", message)
   getSystemService(NotificationManager::class.java).notify(1, notification(message))
  }
@@ -46,15 +48,20 @@ class GlassesService : Service() {
   return START_NOT_STICKY
  }
  private suspend fun connect() {
+  status("Preparing offline model")
   engine.prepare()
+  status("Creating device session")
   val s = Wearables.createSession(AutoDeviceSelector()).fold(onSuccess={it},onFailure={error,_->status(error.description);null}) ?: return
   session=s
   scope.launch { s.errors.collect { status(it.description) } }
+  scope.launch { s.state.collect { status("Device session: $it") } }
   s.start()
-  withTimeout(30000) { s.state.first { it == DeviceSessionState.STARTED } }
+  withTimeoutOrNull(30000) { s.state.first { it == DeviceSessionState.STARTED } } ?: run { status("Device session timed out. Check glasses connection and developer mode."); return }
+  status("Attaching native display")
   val d=s.addDisplay().fold(onSuccess={it},onFailure={error,_->status(error.description);null}) ?: return
   display=d
-  withTimeout(30000) { d.state.first { it == DisplayState.STARTED } }
+  scope.launch { d.state.collect { status("Display: $it") } }
+  withTimeoutOrNull(30000) { d.state.first { it == DisplayState.STARTED } } ?: run { status("Display did not start within 30 seconds."); return }
   render("Look at German text and select Translate.")
   status("Ready")
  }
@@ -64,7 +71,7 @@ class GlassesService : Service() {
     text(message,style=TextStyle.HEADING)
     button(label="Translate",style=ButtonStyle.PRIMARY,onClick={ scope.launch { capture() } })
    }
-  }
+  }?.onFailure { error,_->status("Display content: "+error.description) }
  }
  private suspend fun capture() {
   if(busy) return
@@ -93,5 +100,5 @@ class GlassesService : Service() {
   } catch(e: CancellationException) { throw e } catch(e:Exception) { render(e.message ?: "Translation failed") }
   finally { if(camera!=null) { session?.removeCamera(); camera=null }; busy=false }
  }
- override fun onDestroy() { scope.cancel(); session?.stop(); engine.close(); super.onDestroy() }
+ override fun onDestroy() { connectionStatus.value="Stopped"; scope.cancel(); session?.stop(); engine.close(); super.onDestroy() }
 }
