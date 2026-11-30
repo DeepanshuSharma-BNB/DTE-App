@@ -19,5 +19,5 @@ jobs:
    - run: gradle :app:assembleDebug
    - uses: actions/upload-artifact@v4
      with:
-      name: DTE-debug
+      name: DTE-v0.2.0-glasses
       path: app/build/outputs/apk/debug/*.apk
